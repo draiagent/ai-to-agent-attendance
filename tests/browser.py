@@ -1,0 +1,35 @@
+"""Run against a fresh local demo server with DEMO_PASSWORD set."""
+import os,csv
+from playwright.sync_api import sync_playwright
+import subprocess
+with sync_playwright() as p:
+ b=p.chromium.launch(executable_path=os.environ.get('CHROMIUM','/usr/bin/chromium'),args=['--no-sandbox'])
+ geo=dict(geolocation={'latitude':23.47,'longitude':120.44},permissions=['geolocation'])
+ t=b.new_page(**geo)
+ t.set_default_timeout(7000)
+ t.on('pageerror',lambda e:print(str(e)))
+ t.goto('http://127.0.0.1:4173')
+ t.fill('#pass',os.environ['DEMO_PASSWORD']);t.click('#login')
+ if t.locator('#create, #courses').first.get_attribute('id')=='courses':t.click('a[href="/?new"]')
+ t.click('#create');t.uncheck('#mock');t.click('#start');t.wait_for_selector('svg')
+ t.wait_for_function("document.querySelector('#clock').innerText.length>0")
+ if int(t.inner_text('#clock').split()[0])<8:t.wait_for_function("parseInt(document.querySelector('#clock').innerText)>20")
+ url=subprocess.check_output(["node","tests/decode.js"],input=t.locator("#qr").screenshot()).decode().strip()
+ assert url and url==t.get_attribute('#link','href'),url
+ print('QR decode OK')
+ s=b.new_page(viewport={'width':390,'height':844},**geo)
+ s.goto(url);s.uncheck('#mock');s.fill('#no','001');s.fill('#name','模擬學生1');s.click('#join')
+ s.get_by_text('出席',exact=True).wait_for(timeout=5000)
+ t.wait_for_function("document.querySelectorAll('#stats b')[1].textContent==='1'")
+ t.locator('.student select').nth(1).select_option(label='請假')
+ t.wait_for_function("document.querySelectorAll('#stats b')[3].textContent==='1'")
+ t.on('dialog',lambda d:d.accept());t.click('#end')
+ t.wait_for_function("document.querySelector('#stats').innerText.includes('缺席')")
+ for action in ['csv','term']:
+  with t.expect_download() as out:t.click('#'+action)
+  rows=list(csv.reader(open(out.value.path(),encoding='utf-8-sig')))
+  assert len(rows)==6 and rows[1][0]=='001'
+  if action=='csv':assert [r[2] for r in rows[1:]]==['出席','請假','缺席','缺席','缺席']
+  else:assert rows[1][-1]=='100.00%' and rows[2][-1]=='無可計算場次'
+  print(action,'OK')
+ b.close()

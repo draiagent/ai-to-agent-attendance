@@ -21,6 +21,7 @@ for k,v in cards.items():
 skills=list(root.glob('skills/*/SKILL.md'))
 require(len(skills)==6 and all(str(s.relative_to(root)) in (root/'AGENTS.md').read_text() for s in skills),'技能索引不完整')
 for doc in root.rglob('*.md'):
+    if set(doc.relative_to(root).parts) & {"node_modules","private",".git",".wrangler","dist"}: continue
     for link in re.findall(r'\]\(([^)]+)\)',doc.read_text()):
         require((doc.parent/link).exists(),link)
 print(f'{len(seen)} 筆名冊、4 張原圖、6 個技能，檢查通過')
