@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dbInit } from "../local.js";
 import { api } from "../src/api.ts";
+import worker from "../src/worker.ts";
 test("isolated postgres + worker handler", async (t) => {
   const { db, rpc } = await dbInit();
   const teacher = crypto.randomUUID(),
@@ -45,8 +46,11 @@ test("isolated postgres + worker handler", async (t) => {
   ).id;
   const board = () => call({ op: "board", course }, teacher);
   const token = (await board()).url.split("#scan=")[1];
+  const sign = async (x, time) => {
+    const s = await call({ op: "scan", token: x.token, device: x.device }, null, time);
+    return s.error ? s : call({ ...x, op: "join", ticket: s.ticket }, null, time);
+  };
   const b = {
-    op: "join",
     no: "001",
     name: "甲",
     device: "a",
@@ -55,10 +59,10 @@ test("isolated postgres + worker handler", async (t) => {
     lng: 120,
   };
   await t.test("T01", async () => {
-    assert.equal((await call(b)).state, "出席");
+    assert.equal((await sign(b)).state, "出席");
     await db.exec("update sessions set started=now()-interval '11 minutes'");
     assert.equal(
-      (await call({ ...b, no: "003", name: "丙", device: "b" })).state,
+      (await sign({ ...b, no: "003", name: "丙", device: "b" })).state,
       "遲到",
     );
   });
@@ -70,15 +74,15 @@ test("isolated postgres + worker handler", async (t) => {
     ["T05", { no: "002", name: "乙" }, "此裝置"],
   ]) {
     await t.test(id, async () =>
-      assert.ok((await call({ ...b, ...change })).error.startsWith(msg)),
+      assert.ok((await sign({ ...b, ...change })).error.startsWith(msg)),
     );
   }
   await t.test("T07", async () =>
-    assert.match((await call(b, null, 330000)).error, /失效/),
+    assert.match((await sign(b, 335000)).error, /失效/),
   );
   await t.test("T08", async () => {
     const d = { ...b, device: "f", no: "005", name: "戊" };
-    await Promise.all([call(b), call(d), call(d)]);
+    await Promise.all([sign(b), sign(d), sign(d)]);
     const records = (await board()).records;
     assert.equal(records.length, 3);
     assert.equal(
@@ -111,6 +115,83 @@ test("isolated postgres + worker handler", async (t) => {
     (await board()).records.filter((r) => r.state === "缺席").length,
     2,
   );
-  assert.match((await call(b)).error, /關閉/);
+  assert.match((await sign(b)).error, /關閉/);
+  await t.test("掃碼後可跨換碼填寫，憑證限時且綁定裝置", async () => {
+    const course = (
+      await call(
+        { op: "create", title: "跨碼", minutes: 10, radius: 200, rows: [["001", "甲"], ["002", "乙"]] },
+        teacher,
+      )
+    ).id;
+    await call({ op: "start", course, lat: 23, lng: 120 }, teacher);
+    const token = (await call({ op: "board", course }, teacher, 329000)).url.split("#scan=")[1];
+    const scan = (time, x = {}) => call({ op: "scan", token, device: "p", ...x }, null, time);
+    const s = await scan(329000);
+    const join = (time, x = {}) =>
+      call({ op: "join", ticket: s.ticket, device: "p", no: "001", name: "甲", lat: 23, lng: 120, ...x }, null, time);
+    assert.ok((await scan(334999)).ticket);
+    assert.match((await scan(335000)).error, /失效/);
+    assert.match((await scan(329000, { token: token + "x" })).error, /失效/);
+    assert.match((await join(331000, { device: "q" })).error, /重新掃碼/);
+    assert.match((await join(331000, { ticket: token })).error, /重新掃碼/);
+    const p = s.ticket.split(".");
+    p[1] = String(+p[1] + 60000);
+    assert.match((await join(331000, { ticket: p.join(".") })).error, /重新掃碼/);
+    assert.match((await join(329000 + 180000)).error, /重新掃碼/);
+    assert.equal((await join(329000 + 179999)).state, "出席");
+  });
+  await t.test("修改出席保留原狀態、時間與修改人", async () => {
+    const u = (await board()).students.find((x) => x.no === "001").id;
+    const edit = (state) => call({ op: "edit", course, meeting, student: u, state }, teacher);
+    await edit("請假");
+    await edit("請假");
+    await edit("遲到");
+    const r = (await board()).records.find((x) => x.student === u);
+    assert.deepEqual(r.history.map((h) => [h.from, h.to, h.by]), [
+      ["出席", "請假", teacher],
+      ["請假", "遲到", teacher],
+    ]);
+    assert.ok(r.history.every((h) => !isNaN(Date.parse(h.at))));
+    assert.equal(r.stamp, stamp);
+  });
+  await t.test("刪除課程只限本人、已結束且名稱相符", async () => {
+    const m2 = (await call({ op: "start", course, lat: 23, lng: 120 }, teacher)).id;
+    const del = (who, title = "試用") => call({ op: "delete", course, title }, who);
+    assert.match((await del(teacher)).error, /先結束/);
+    await call({ op: "close", course, meeting: m2 }, teacher);
+    assert.match((await del(other)).error, /無權/);
+    assert.match((await del(teacher, "錯")).error, /名稱不符/);
+    assert.ok((await del(null)).error);
+    assert.equal((await board()).students.length, 5);
+    assert.deepEqual(await del(teacher), {});
+    for (const [table, key] of [["courses", "id"], ["students", "course"], ["sessions", "course"], ["attendance", "course"]]) {
+      assert.equal((await db.query(`select 1 from ${table} where ${key}=$1`, [course])).rows.length, 0);
+      assert.ok((await db.query("select 1 from " + table)).rows.length, "其他課程不受影響");
+    }
+  });
+  await t.test("自行註冊者不具教師角色", async (t) => {
+    const env = { APP_ORIGIN: origin, SUPABASE_URL: "https://db.invalid", SUPABASE_PUBLISHABLE_KEY: "p", SUPABASE_SECRET_KEY: "s", QR_SIGNING_SECRET: "q" };
+    let user;
+    t.mock.method(globalThis, "fetch", async (url, init) =>
+      String(url).endsWith("/user")
+        ? Response.json(user)
+        : Response.json(await rpc(JSON.parse(init.body).p)),
+    );
+    const go = async () =>
+      (
+        await worker.fetch(
+          new Request(origin + "/api", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer x" },
+            body: '{"op":"list"}',
+          }),
+          env,
+        )
+      ).status;
+    user = { id: teacher, user_metadata: { role: "attendance_teacher" } };
+    assert.equal(await go(), 401);
+    user = { id: teacher, app_metadata: { role: "attendance_teacher" } };
+    assert.equal(await go(), 200);
+  });
   await db.close();
 });

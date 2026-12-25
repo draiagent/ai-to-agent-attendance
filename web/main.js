@@ -76,16 +76,38 @@ function position() {
   );
 }
 if (scan) {
+  let device, ticket;
+  try {
+    device = localStorage.device ||= crypto.randomUUID();
+    ticket = await call("scan", { device, token: scan });
+  } catch (e) {
+    html(
+      '<article class="narrow"><small>STUDENT / 學生端</small><h1>請重新掃碼</h1><p id="why"></p></article>',
+    );
+    $("why").textContent = device
+      ? e.message
+      : "請允許瀏覽器儲存資料後重新掃碼";
+    await new Promise(() => {});
+  }
+  const until = Date.now() + ticket.remaining;
   html(
-    `<article class="narrow"><small>STUDENT / 學生端</small><h1>課堂簽到</h1><p>本次模擬會核對學號姓名、簽到時間、場次裝置記號與定位結果，不保留原始座標。不同意定位可洽老師人工點名。請只用模擬資料。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label><br>' : ""}學號<input id="no" autocomplete="off">姓名<input id="name" autocomplete="off"><button class="primary" id="join">允許定位並簽到</button></article>`,
+    `<article class="narrow"><small>STUDENT / 學生端</small><h1>課堂簽到</h1><p id="left" role="status"></p><p>本次模擬會核對學號姓名、簽到時間、場次裝置記號與定位結果，不保留原始座標。不同意定位可洽老師人工點名。請只用模擬資料。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label><br>' : ""}學號<input id="no" autocomplete="off">姓名<input id="name" autocomplete="off"><button class="primary" id="join">允許定位並簽到</button></article>`,
   );
+  const tick = () => {
+    if (!$("left")) return clearInterval(timer);
+    const n = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    $("left").textContent = n
+      ? `掃碼成功，請在 ${Math.floor(n / 60)} 分 ${n % 60} 秒內完成簽到`
+      : "填寫時間已過，請重新掃碼";
+  };
+  const timer = setInterval(tick, 500);
+  tick();
   click("join", async () => {
-    const device = (localStorage.device ||= crypto.randomUUID());
     const x = await call("join", {
       no: $("no").value,
       name: $("name").value,
       device,
-      token: scan,
+      ticket: ticket.ticket,
       ...(await position()),
     });
     html(
@@ -142,7 +164,7 @@ if (scan) {
     const c = list.find((x) => x.id === location.search.slice(1)) || list[0];
     course = c.id;
     html(
-      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button><a id="link" target="_blank" rel="noopener">簽到頁</a><button id="end">結束點名</button></div></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button></div><p id="sync"></p></article></div>`,
+      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button><a id="link" target="_blank" rel="noopener">簽到頁</a><button id="end">結束點名</button></div></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="sync"></p></article></div>`,
     );
     $("courses").value = course;
     $("courses").onchange = (e) => (location.href = "/?" + e.target.value);
@@ -167,6 +189,15 @@ if (scan) {
         await refresh();
       }
     });
+    click("remove", async () => {
+      const typed = prompt(
+        "將永久刪除此課程的名冊、場次、出席與修改紀錄，無法復原。\n請先匯出 CSV，再輸入完整課程名稱確認：\n" +
+          c.title,
+      );
+      if (typed === null) return;
+      await call("delete", { title: typed.trim() });
+      location.href = "/";
+    });
     click("full", () =>
       document.fullscreenElement
         ? document.exitFullscreen()
@@ -187,6 +218,10 @@ if (scan) {
       board.records.find((r) => r.student === u.id && r.meeting === s?.id) || {
         state: "未到",
       };
+    const log = (r) =>
+      (r.history || [])
+        .map((h) => `${time(h.at)} ${h.from}→${h.to}`)
+        .join("；");
     const statuses = ["出席", "遲到", "請假", "缺席"];
     function render() {
       session =
@@ -205,7 +240,7 @@ if (scan) {
       $("roster").innerHTML = board.students
         .map((u) => {
           const r = state(u, session);
-          return `<div class="student row"><span>${esc(u.no)}　${esc(u.name)}<small>${r.manual ? "人工調整 " : ""}${time(r.stamp)}</small></span>${session ? '<select data-id="' + u.id + '">' + [...new Set([r.state, ...statuses])].map((x) => "<option>" + x + "</option>").join("") + "</select>" : "待開場"}</div>`;
+          return `<div class="student row"><span>${esc(u.no)}　${esc(u.name)}<small>${r.manual ? "人工調整 " : ""}${time(r.stamp)}${r.history?.length ? "<br>修改：" + esc(log(r)) : ""}</small></span>${session ? '<select data-id="' + u.id + '">' + [...new Set([r.state, ...statuses])].map((x) => "<option" + (x === "未到" ? " disabled selected" : "") + ">" + x + "</option>").join("") + "</select>" : "待開場"}</div>`;
         })
         .join("");
       $("csv").disabled = !session;
@@ -295,10 +330,10 @@ if (scan) {
     }
     click("csv", () =>
       save("單次點名", [
-        ["學號", "姓名", "狀態", "首次簽到時間", "人工調整"],
+        ["學號", "姓名", "狀態", "首次簽到時間", "人工調整", "修改紀錄"],
         ...board.students.map((u) => {
           const r = state(u, session);
-          return [u.no, u.name, r.state, time(r.stamp), r.manual ? "是" : "否"];
+          return [u.no, u.name, r.state, time(r.stamp), r.manual ? "是" : "否", log(r)];
         }),
       ]),
     );

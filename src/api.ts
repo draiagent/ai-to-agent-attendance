@@ -1,4 +1,3 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
 import QR from "qrcode";
 type Data = Record<string, any>;
 export function position(b: Data) {
@@ -9,6 +8,41 @@ export function position(b: Data) {
     Math.abs(b.lng) <= 180
   );
 }
+const encode = (s: string) => new TextEncoder().encode(s);
+async function signer(secret: string) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+  return {
+    sign: async (s: string) =>
+      btoa(
+        String.fromCharCode(
+          ...new Uint8Array(await crypto.subtle.sign("HMAC", key, encode(s))),
+        ),
+      )
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", ""),
+    verify: async (s: string, mac = "") =>
+      /^[A-Za-z0-9_-]{43}$/.test(mac) &&
+      crypto.subtle.verify(
+        "HMAC",
+        key,
+        Uint8Array.from(
+          atob(mac.replaceAll("-", "+").replaceAll("_", "/") + "="),
+          (c) => c.charCodeAt(0),
+        ),
+        encode(s),
+      ),
+  };
+}
+const SLOT = 30000, // QR 換碼週期
+  GRACE = 5000, // 換碼後容許的網頁載入時間
+  FILL = 180000; // 掃碼通過後的填寫時間
 export async function api(
   req: Request,
   secret: string,
@@ -20,9 +54,7 @@ export async function api(
   const reply = (x: unknown, status = 200) =>
     Response.json(x, { status, headers: { "Cache-Control": "no-store" } });
   const bad = (s: string) => reply({ error: s }, 400);
-  const sign = (s: string) =>
-    createHmac("sha256", secret).update(s).digest("base64url");
-  const slot = Math.floor(clock / 30000);
+  const slot = Math.floor(clock / SLOT);
   try {
     if (
       req.method !== "POST" ||
@@ -30,28 +62,40 @@ export async function api(
       !secret
     )
       return bad("請求格式錯誤");
+    const { sign, verify } = await signer(secret);
     const b = (await req.json()) as Data;
     const { op, course, meeting } = b;
-    if (op === "join") {
-      const [id, n, mac] = String(b.token).split(".");
-      const expected = sign(id + "." + slot);
-      if (
-        n !== String(slot) ||
-        !mac ||
-        Buffer.byteLength(mac) !== expected.length ||
-        !timingSafeEqual(Buffer.from(mac), Buffer.from(expected))
-      )
-        return bad("動態碼已失效，請重新掃碼");
-      if (!position(b)) return bad("無法定位，請洽老師補登");
-      if (!b.device || typeof b.device !== "string")
+    if (op === "scan" || op === "join") {
+      if (!b.device || typeof b.device !== "string" || b.device.length > 80)
         return bad("請允許瀏覽器儲存裝置記號");
+    }
+    // 掃碼當下驗證動態碼，換成綁定此裝置的限時填寫憑證
+    if (op === "scan") {
+      const [id, n, mac] = String(b.token).split(".");
+      const fresh =
+        n === String(slot) ||
+        (n === String(slot - 1) && clock % SLOT < GRACE);
+      if (!fresh || !(await verify(id + "." + n, mac)))
+        return bad("動態碼已失效，請重新掃描投影上的最新動態碼");
+      const until = clock + FILL;
+      const mark = await sign(`ticket.${id}.${until}.${b.device}`);
+      return reply({ ticket: `${id}.${until}.${mark}`, remaining: FILL });
+    }
+    if (op === "join") {
+      const [id, until, mac] = String(b.ticket).split(".");
+      if (
+        !(Number(until) > clock) ||
+        !(await verify(`ticket.${id}.${until}.${b.device}`, mac))
+      )
+        return bad("填寫時間已過，請重新掃碼");
+      if (!position(b)) return bad("無法定位，請洽老師補登");
       return reply(
         await rpc({
           op,
           meeting: id,
           no: String(b.no).trim(),
           name: String(b.name).trim(),
-          device: sign(id + ":" + b.device),
+          device: await sign(id + ":" + b.device),
           lat: b.lat,
           lng: b.lng,
         }),
@@ -89,7 +133,7 @@ export async function api(
       );
     }
     if (op === "start" && !position(b)) return bad("請設定教室位置");
-    if (!["start", "close", "edit", "board", "list"].includes(op))
+    if (!["start", "close", "edit", "board", "list", "delete"].includes(op))
       return bad("未知操作");
     const data = await rpc({
       op,
@@ -98,12 +142,13 @@ export async function api(
       meeting,
       student: b.student,
       state: b.state,
+      title: b.title,
       lat: b.lat,
       lng: b.lng,
     });
     if (op === "board" && data.sessions[0]?.ended === null) {
       const stem = data.sessions[0].id + "." + slot;
-      const url = origin + "/#scan=" + stem + "." + sign(stem);
+      const url = origin + "/#scan=" + stem + "." + (await sign(stem));
       const qr =
         b.slot === slot && b.active === data.sessions[0].id
           ? null
@@ -113,7 +158,7 @@ export async function api(
         url,
         qr,
         slot,
-        remaining: 30000 - (clock % 30000),
+        remaining: SLOT - (clock % SLOT),
       });
     }
     return reply(data);
@@ -124,6 +169,8 @@ export async function api(
       closed: "場次已關閉",
       device: "此裝置已有紀錄，請洽老師",
       outside: "超出範圍，請洽老師",
+      open: "請先結束點名，再刪除課程",
+      title: "課程名稱不符，未刪除",
     };
     return bad(errors[e.message] || "操作未完成，請重新整理後核對");
   }

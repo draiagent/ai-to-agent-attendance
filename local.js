@@ -1,6 +1,5 @@
-import { mkdirSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { api } from "./src/api.ts";
@@ -16,6 +15,22 @@ export async function dbInit(path) {
         "commit;",
     );
   }
+  // 舊的本機示範資料庫也會補上後續 migration
+  if (
+    !(
+      await db.query(
+        "select 1 from information_schema.columns where table_name='attendance' and column_name='history'",
+      )
+    ).rows.length
+  )
+    await db.exec(
+      "begin;" +
+        readFileSync(
+          "supabase/migrations/202612250002_delete_and_history.sql",
+          "utf8",
+        ) +
+        "commit;",
+    );
   return {
     db,
     rpc: async (p) =>

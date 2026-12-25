@@ -22,7 +22,11 @@ export default {
       const r = await fetch(e.SUPABASE_URL + "/auth/v1/user", {
         headers: { Authorization: auth, apikey: e.SUPABASE_PUBLISHABLE_KEY },
       });
-      if (r.ok) teacher = ((await r.json()) as any).id;
+      if (r.ok) {
+        const user = (await r.json()) as any;
+        // app_metadata 只有管理者能設定，自行註冊的帳號不會有此角色
+        if (user.app_metadata?.role === "attendance_teacher") teacher = user.id;
+      }
     }
     return api(
       req,
