@@ -15,7 +15,7 @@ with sync_playwright() as p:
  t.click('#create');t.get_by_text('尚無已結束的場次').wait_for();assert t.is_disabled('#term')
  t.uncheck('#mock');t.click('#start');t.wait_for_selector('svg')
  t.wait_for_function("document.querySelector('#clock').innerText.length>0")
- if int(t.inner_text('#clock').split()[0])<8:t.wait_for_function("parseInt(document.querySelector('#clock').innerText)>20")
+ if int(t.inner_text('#clock').split()[0])<8:t.wait_for_function("parseInt(document.querySelector('#clock').innerText)>20",timeout=20000)
  url=subprocess.check_output(["node","tests/decode.js"],input=t.locator("#qr").screenshot()).decode().strip()
  assert url and url==t.get_attribute('#link','href'),url
  print('QR decode OK')
@@ -35,6 +35,8 @@ with sync_playwright() as p:
  mode=['reject']
  def api(r):
   op=r.request.post_data_json['op']
+  if op=='edit' and mode[0]=='lost+offline':r.fetch();mode[0]='offline';return r.fulfill(status=503,json={'error':'回應遺失'})
+  if op=='close' and mode[0]=='close-lost':r.fetch();mode[0]='offline';return r.fulfill(status=503,json={'error':'回應遺失'})
   if mode[0]=='offline' or (op=='edit' and mode[0]=='reject'):return r.fulfill(status=503,json={'error':'暫時失敗'})
   if op=='edit' and mode[0]=='lost':r.fetch();return r.fulfill(status=503,json={'error':'回應遺失'})
   if op=='edit' and mode[0]=='slow':
@@ -42,6 +44,7 @@ with sync_playwright() as p:
   r.continue_()
  t.route('**/api',api)
  shown=lambda n:t.locator('.student select').nth(n).evaluate('e=>e.selectedOptions[0].text')
+ locked=lambda:all(t.is_disabled(x) for x in ['#csv','#term','#end','#remove','#meet']) and not t.locator('.student select:enabled').count()
  pick=lambda n,v:t.locator('.student select').nth(n).select_option(label=v)
  def exported(n):
   with t.expect_download() as out:t.click('#csv')
@@ -50,8 +53,9 @@ with sync_playwright() as p:
  assert shown(1)=='未到' and '修改未完成' in t.inner_text('#error')
  if os.environ.get('SHOTS'):t.screenshot(path=os.environ['SHOTS']+'/e.png')
  assert exported(1)=='未到'
- mode[0]='offline';pick(1,'請假');t.get_by_text('無法連線核對').wait_for();assert shown(1)=='未到'
- mode[0]='lost';t.wait_for_timeout(2500);pick(2,'請假');t.wait_for_function("document.querySelectorAll('.student select')[2].selectedOptions[0].text==='請假'&&!document.querySelectorAll('.student select')[2].disabled")
+ mode[0]='offline';pick(1,'請假');t.get_by_text('無法向伺服器核對').wait_for();t.wait_for_function("document.querySelectorAll('.student select')[1].selectedOptions[0].text==='待核對'");assert locked()
+ mode[0]='lost';t.wait_for_selector('#csv:enabled');assert shown(1)=='未到'
+ pick(2,'請假');t.wait_for_function("document.querySelectorAll('.student select')[2].selectedOptions[0].text==='請假'&&!document.querySelectorAll('.student select')[2].disabled")
  assert exported(2)=='請假'
  mode[0]='slow';pick(2,'缺席');assert t.is_disabled('#csv') and t.is_disabled('#end');t.wait_for_selector('#csv:enabled');assert exported(2)=='缺席'
  mode[0]='ok';print('edit failure OK')
@@ -59,15 +63,36 @@ with sync_playwright() as p:
  t.wait_for_function("document.querySelectorAll('#stats b')[3].textContent==='1'")
  t.on('dialog',lambda d:d.accept('智慧點名示範課') if d.type=='prompt' else d.accept());t.click('#end')
  t.wait_for_function("document.querySelector('#stats').innerText.includes('缺席')")
+ # D01-R2：已寫入、回應遺失、核對也中斷。恢復前全部鎖定且不顯示舊狀態，恢復後與伺服器一致
+ def doubt():
+  t.get_by_text('無法向伺服器核對').wait_for();t.wait_for_function("document.querySelectorAll('.student select')[4].selectedOptions[0].text==='待核對'")
+  for _ in range(3):
+   assert locked() and shown(4)=='待核對' and not t.locator('#termTable tr').count() and '—' in t.inner_text('#stats')
+   t.wait_for_timeout(1100)
+ for want in ['請假','缺席']:
+  mode[0]='lost+offline';pick(4,want);doubt()
+  mode[0]='ok';t.wait_for_selector('#csv:enabled');assert shown(4)==want and exported(4)==want
+ # 沒有修改、只是斷線：按下匯出時才發現也不得下載
+ got=[];t.on('download',lambda d:got.append(d))
+ mode[0]='offline';t.evaluate("document.querySelector('#csv').click()");t.get_by_text('無法向伺服器核對').wait_for()
+ t.wait_for_timeout(2500);assert not got and locked()
+ mode[0]='ok';t.wait_for_selector('#csv:enabled');assert t.inner_text('#error')==''
+ # 結束點名已寫入但回應遺失
+ t.uncheck('#mock');t.click('#start');t.wait_for_selector('#live:not([hidden])');t.wait_for_selector('#end:enabled')
+ mode[0]='close-lost';t.click('#end');t.get_by_text('無法向伺服器核對').wait_for();t.wait_for_timeout(2500);assert locked()
+ mode[0]='ok';t.get_by_text('已結束 2 場').wait_for();t.wait_for_selector('#csv:enabled');assert exported(0)=='缺席'
+ print('lost response OK')
+ t.locator('#meet').select_option(index=1)
+ t.wait_for_function("document.querySelectorAll('#stats b')[1].textContent==='1'")
  cells=t.locator('#termTable tbody tr').all_inner_texts()
- assert len(cells)==5 and cells[0].split()==['001','模擬學生1','1','0','0','0','100.00%'],cells
+ assert len(cells)==5 and cells[0].split()==['001','模擬學生1','1','0','0','1','50.00%'],cells
  print('term panel OK')
  for action in ['csv','term']:
   with t.expect_download() as out:t.click('#'+action)
   rows=list(csv.reader(open(out.value.path(),encoding='utf-8-sig')))
   assert len(rows)==6 and rows[1][0]=='001'
   if action=='csv':assert [r[2] for r in rows[1:]]==['出席','請假','缺席','缺席','缺席'] and rows[2][5].endswith('未到→請假')
-  else:assert rows[1][-1]=='100.00%' and rows[2][-1]=='無可計算場次'
+  else:assert rows[1][-1]=='50.00%' and rows[2][-1]=='0.00%'
   print(action,'OK')
  t.wait_for_timeout(6000);s.goto(url);s.reload();s.get_by_text('動態碼已失效').wait_for()
  if os.environ.get('SHOTS'):t.screenshot(path=os.environ['SHOTS']+'/t.png',full_page=True)

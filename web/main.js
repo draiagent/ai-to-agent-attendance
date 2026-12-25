@@ -30,7 +30,12 @@ let key = sessionStorage.teacher,
   deadline = 0,
   saving = false,
   running = null,
-  unsaved = null;
+  unsaved = null,
+  verified = false,
+  epoch = 0,
+  relock = () => {};
+const LOST =
+  "無法向伺服器核對最新資料，已暫停修改、匯出與結束。連線恢復後會自動重新核對。";
 async function call(op, fields = {}) {
   const headers = { "Content-Type": "application/json" };
   if (!scan) {
@@ -43,13 +48,16 @@ async function call(op, fields = {}) {
     method: "POST",
     headers,
     body: JSON.stringify({ op, course, ...fields }),
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => {
+    throw Error("連線中斷或逾時");
   });
-  const x = await r.json();
+  const x = await r.json().catch(() => null);
   if (r.status === 401 && cfg.demo && !scan) {
     sessionStorage.clear();
     location.reload();
   }
-  if (!r.ok) throw Error(x.error);
+  if (!r.ok || !x) throw Error(x?.error || "伺服器回應異常");
   return x;
 }
 function click(id, f) {
@@ -64,6 +72,7 @@ function click(id, f) {
       warn(err);
     } finally {
       btn.disabled = false;
+      relock();
     }
   };
 }
@@ -180,19 +189,18 @@ if (scan) {
     $("courses").onchange = (e) => (location.href = "/?" + e.target.value);
     bindLogout();
     click("start", async () => {
-      await call(
+      await mutate(
         "start",
         $("lat").value && $("lng").value
           ? { lat: +$("lat").value, lng: +$("lng").value }
           : await position(),
       );
       selected = null;
-      await refresh();
+      await refresh(true);
     });
     click("end", async () => {
       if (confirm("結束點名並將未到者列為缺席？")) {
-        await call("close", { meeting: active });
-        await refresh();
+        await mutate("close", { meeting: active });
       }
     });
     click("remove", async () => {
@@ -201,7 +209,13 @@ if (scan) {
           c.title,
       );
       if (typed === null) return;
-      await call("delete", { title: typed.trim() });
+      try {
+        await call("delete", { title: typed.trim() });
+      } catch (err) {
+        verified = false;
+        await refresh(true);
+        throw err;
+      }
       location.href = "/";
     });
     click("full", () =>
@@ -267,8 +281,14 @@ if (scan) {
           "</tbody></table>"
         : "";
     }
+    // 修改結果未知時，不顯示任何可能錯誤的狀態與統計
+    const doubtful = () => unsaved?.unknown && !verified;
     function render() {
       renderTerm();
+      if (doubtful()) {
+        $("termNote").textContent = "尚未核對最新資料，暫不顯示統計。";
+        $("termTable").innerHTML = "";
+      }
       session =
         board.sessions.find((s) => s.id === selected) || board.sessions[0];
       const counts = board.students.map((u) => state(u, session).state);
@@ -280,53 +300,68 @@ if (scan) {
         請假: count("請假"),
         [session?.ended ? "缺席" : "未到"]: count("未到") + count("缺席"),
       })
-        .map(([k, v]) => "<div>" + k + "<b>" + v + "</b></div>")
+        .map(
+          ([k, v]) => "<div>" + k + "<b>" + (doubtful() ? "—" : v) + "</b></div>",
+        )
         .join("");
       $("roster").innerHTML = board.students
         .map((u) => {
-          const r = state(u, session);
-          return `<div class="student row"><span>${esc(u.no)}　${esc(u.name)}<small>${r.manual ? "人工調整 " : ""}${time(r.stamp)}${r.history?.length ? "<br>修改：" + esc(log(r)) : ""}</small>${unsaved?.student === u.id && unsaved.meeting === session?.id ? '<small class="unsaved">上次修改未完成，請核對</small>' : ""}</span>${session ? '<select data-id="' + u.id + '">' + [...new Set([r.state, ...statuses])].map((x) => "<option" + (x === "未到" ? " disabled selected" : "") + ">" + x + "</option>").join("") + "</select>" : "待開場"}</div>`;
+          const mark =
+            unsaved?.student === u.id && unsaved.meeting === session?.id;
+          const r =
+            mark && doubtful() ? { state: "待核對" } : state(u, session);
+          return `<div class="student row"><span>${esc(u.no)}　${esc(u.name)}<small>${r.manual ? "人工調整 " : ""}${time(r.stamp)}${r.history?.length ? "<br>修改：" + esc(log(r)) : ""}</small>${mark ? '<small class="unsaved">上次修改未完成，請核對</small>' : ""}</span>${session ? '<select data-id="' + u.id + '">' + [...new Set([r.state, ...statuses])].map((x) => "<option" + (statuses.includes(x) ? "" : " disabled selected") + ">" + x + "</option>").join("") + "</select>" : "待開場"}</div>`;
         })
         .join("");
       lock();
     }
-    $("roster").onchange = async (e) => {
-      if (saving) return;
-      const meeting = session.id,
-        student = e.target.dataset.id;
+    // 所有寫入都先作廢目前資料，不論成敗都重新核對後才解除鎖定
+    async function mutate(op, fields) {
+      epoch++;
+      verified = false;
       saving = true;
+      lock();
+      $("sync").textContent = "儲存中…";
+      try {
+        return await call(op, fields);
+      } finally {
+        epoch++;
+        saving = false;
+        await refresh(true);
+      }
+    }
+    $("roster").onchange = async (e) => {
+      if (saving || !verified) return render();
+      const edit = { student: e.target.dataset.id, meeting: session.id };
       unsaved = null;
       warn("");
-      lock();
-      $("sync").textContent = "修改儲存中…";
       try {
-        await call("edit", { student, meeting, state: e.target.value });
+        await mutate("edit", { ...edit, state: e.target.value });
+        if (!verified) unsaved = { ...edit, unknown: true };
       } catch (err) {
-        unsaved = { student, meeting };
-        warn("修改未完成，請依名單目前狀態核對後再試：" + (err?.message || ""));
+        unsaved = { ...edit, unknown: !verified };
+        if (verified)
+          warn("修改未完成，請依名單目前狀態核對後再試：" + err.message);
       }
-      saving = false;
-      // 不論成敗都向伺服器重新核對，畫面只顯示已確認的狀態
-      if (!(await refresh(true))) {
-        unsaved = { student, meeting };
-        render();
-        warn("無法連線核對，修改可能未儲存。請確認網路後重新整理頁面。");
-      }
+      render();
     };
-    // 儲存期間不可再改、匯出或結束，避免使用未確認的狀態
+    // 只有已向伺服器核對的資料，才能修改、匯出、結束或刪除
     function lock() {
+      const off = saving || !verified;
       for (const el of $("roster").querySelectorAll("select"))
-        el.disabled = saving;
-      for (const id of ["meet", "end", "remove"]) $(id).disabled = saving;
-      $("csv").disabled = saving || !session;
-      $("term").disabled = saving || !board.sessions.some((s) => s.ended);
+        el.disabled = off;
+      for (const id of ["meet", "start", "end", "remove"])
+        $(id).disabled = off;
+      $("csv").disabled = off || !session;
+      $("term").disabled = off || !board?.sessions.some((s) => s.ended);
     }
+    relock = lock;
     async function refresh(force) {
       while (running) {
-        if (!force) return;
+        if (!force) return verified;
         await running;
       }
-      if (saving) return;
+      if (saving) return false;
       running = sync(force);
       try {
         return await running;
@@ -335,12 +370,17 @@ if (scan) {
       }
     }
     async function sync(force) {
+      const at = epoch;
       try {
         const b = await call("board", { slot, active });
+        // 查詢期間若有寫入，這份回應可能是舊資料，不採用
+        if (at !== epoch) return false;
         const changed =
+          !verified ||
           JSON.stringify(b.records) !== JSON.stringify(board?.records) ||
           JSON.stringify(b.sessions) !== JSON.stringify(board?.sessions);
         board = b;
+        verified = true;
         active = b.url ? b.sessions[0].id : null;
         slot = b.slot;
         deadline = Date.now() + (b.remaining || 0);
@@ -349,7 +389,7 @@ if (scan) {
         $("modeLabel").textContent = active ? "掃碼簽到" : "點名設定";
         if (b.qr || !active) $("qr").innerHTML = b.qr || "";
         if (active && $("link")) $("link").href = b.url;
-        if ((changed || force) && !saving) {
+        if (changed || force) {
           $("meet").innerHTML = b.sessions
             .map(
               (s) =>
@@ -364,13 +404,30 @@ if (scan) {
           if (selected) $("meet").value = selected;
           render();
         }
-        if (!saving) $("sync").textContent = "最後同步 " + time(Date.now());
+        if ($("error").textContent.startsWith(LOST))
+          warn(
+            unsaved?.unknown
+              ? "已重新核對，請確認標示學生的狀態是否正確。"
+              : "",
+          );
+        if (unsaved) unsaved.unknown = false;
+        $("sync").textContent = "最後同步 " + time(Date.now());
         return true;
       } catch (e) {
-        warn(e);
-        $("sync").textContent = "同步失敗，資料可能過期";
+        if (at !== epoch) return false;
+        verified = false;
+        if (board) render();
+        else lock();
+        warn(LOST + "（" + e.message + "）");
+        $("sync").textContent = "尚未核對最新資料，畫面內容可能過期";
         return false;
       }
+    }
+    // 匯出前一律重新核對，並固定為老師按下時選的場次
+    async function confirmed() {
+      const id = session?.id;
+      if (!(await refresh(true))) throw Error(LOST);
+      return board.sessions.find((s) => s.id === id);
     }
     setInterval(() => {
       $("clock").textContent = active
@@ -388,7 +445,7 @@ if (scan) {
             table: "attendance",
             filter: "course=eq." + course,
           },
-          refresh,
+          () => refresh(),
         )
         .subscribe();
     setInterval(refresh, 2000);
@@ -403,21 +460,32 @@ if (scan) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
-    click("csv", () =>
+    click("csv", async () => {
+      const meeting = await confirmed();
+      if (!meeting) throw Error("找不到此場次，請重新選擇");
       save("單次點名", [
         ["學號", "姓名", "狀態", "首次簽到時間", "人工調整", "修改紀錄"],
         ...board.students.map((u) => {
-          const r = state(u, session);
-          return [u.no, u.name, r.state, time(r.stamp), r.manual ? "是" : "否", log(r)];
+          const r = state(u, meeting);
+          return [
+            u.no,
+            u.name,
+            r.state,
+            time(r.stamp),
+            r.manual ? "是" : "否",
+            log(r),
+          ];
         }),
-      ]),
-    );
-    click("term", () => {
-      if (confirm("僅計已結束場次，遲到算出席，請假不計入分母。確認匯出？"))
-        save("學期統計", [
-          ["學號", "姓名", ...statuses, "出席率"],
-          ...termRows(),
-        ]);
+      ]);
+    });
+    click("term", async () => {
+      if (!confirm("僅計已結束場次，遲到算出席，請假不計入分母。確認匯出？"))
+        return;
+      await confirmed();
+      save("學期統計", [
+        ["學號", "姓名", ...statuses, "出席率"],
+        ...termRows(),
+      ]);
     });
   }
 }
