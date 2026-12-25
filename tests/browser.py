@@ -11,7 +11,9 @@ with sync_playwright() as p:
  t.goto('http://127.0.0.1:4173')
  t.fill('#pass',os.environ['DEMO_PASSWORD']);t.click('#login')
  if t.locator('#create, #courses').first.get_attribute('id')=='courses':t.click('a[href="/?new"]')
- t.click('#create');t.uncheck('#mock');t.click('#start');t.wait_for_selector('svg')
+ assert t.is_visible('#out')
+ t.click('#create');assert t.is_disabled('#term') and '尚無已結束' in t.inner_text('#termNote')
+ t.uncheck('#mock');t.click('#start');t.wait_for_selector('svg')
  t.wait_for_function("document.querySelector('#clock').innerText.length>0")
  if int(t.inner_text('#clock').split()[0])<8:t.wait_for_function("parseInt(document.querySelector('#clock').innerText)>20")
  url=subprocess.check_output(["node","tests/decode.js"],input=t.locator("#qr").screenshot()).decode().strip()
@@ -29,6 +31,9 @@ with sync_playwright() as p:
  t.wait_for_function("document.querySelectorAll('#stats b')[3].textContent==='1'")
  t.on('dialog',lambda d:d.accept('智慧點名示範課') if d.type=='prompt' else d.accept());t.click('#end')
  t.wait_for_function("document.querySelector('#stats').innerText.includes('缺席')")
+ cells=t.locator('#termTable tbody tr').all_inner_texts()
+ assert len(cells)==5 and cells[0].split()==['001','模擬學生1','1','0','0','0','100.00%'],cells
+ print('term panel OK')
  for action in ['csv','term']:
   with t.expect_download() as out:t.click('#'+action)
   rows=list(csv.reader(open(out.value.path(),encoding='utf-8-sig')))
@@ -41,4 +46,9 @@ with sync_playwright() as p:
  t.click('#remove');t.wait_for_url('http://127.0.0.1:4173/')
  t.wait_for_selector('#create, #courses')
  print('delete OK')
+ # 沒有課程或在建立課程頁時也必須能登出
+ t.goto('http://127.0.0.1:4173/?new');t.wait_for_selector('#create')
+ if os.environ.get('SHOTS'):t.screenshot(path=os.environ['SHOTS']+'/n.png',full_page=True)
+ t.click('#out');t.wait_for_selector('#login')
+ print('logout OK')
  b.close()

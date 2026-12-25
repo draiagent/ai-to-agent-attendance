@@ -138,10 +138,17 @@ if (scan) {
   });
 } else {
   const list = await call("list");
+  const bindLogout = () =>
+    click("out", async () => {
+      if (sb) await sb.auth.signOut();
+        sessionStorage.clear();
+        location.href = "/";
+      });
   if (!list.length || location.search === "?new") {
     html(
-      `<article class="narrow"><small>COURSE / 課程設定</small><h1>建立課程</h1>課程名稱<input id="title" value="智慧點名示範課"><div class="row"><label>遲到門檻（分鐘）<input id="mins" type="number" value="10"></label><label>定位半徑（公尺）<input id="radius" type="number" value="200"></label></div>模擬名冊 CSV<input type="file" id="file" accept=".csv"><textarea id="rows"></textarea><button id="create" class="primary">建立並匯入名冊</button></article>`,
+      `<article class="narrow"><div class="row"><small>COURSE / 課程設定</small><div class="row">${list.length ? '<a href="/">返回課程</a>' : ""}<button id="out">登出</button></div></div><h1>建立課程</h1>課程名稱<input id="title" value="智慧點名示範課"><div class="row"><label>遲到門檻（分鐘）<input id="mins" type="number" value="10"></label><label>定位半徑（公尺）<input id="radius" type="number" value="200"></label></div>模擬名冊 CSV<input type="file" id="file" accept=".csv"><textarea id="rows"></textarea><button id="create" class="primary">建立並匯入名冊</button></article>`,
     );
+    bindLogout();
     $("rows").value = demo;
     $("file").onchange = async (e) =>
       ($("rows").value = await e.target.files[0].text());
@@ -164,15 +171,11 @@ if (scan) {
     const c = list.find((x) => x.id === location.search.slice(1)) || list[0];
     course = c.id;
     html(
-      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button><a id="link" target="_blank" rel="noopener">簽到頁</a><button id="end">結束點名</button></div></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="sync"></p></article></div>`,
+      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button><a id="link" target="_blank" rel="noopener">簽到頁</a><button id="end">結束點名</button></div></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="sync"></p></article></div><article id="termPanel"><b>學期統計</b><p id="termNote"></p><div id="termTable"></div></article>`,
     );
     $("courses").value = course;
     $("courses").onchange = (e) => (location.href = "/?" + e.target.value);
-    click("out", async () => {
-      if (sb) await sb.auth.signOut();
-      sessionStorage.clear();
-      location.href = "/";
-    });
+    bindLogout();
     click("start", async () => {
       await call(
         "start",
@@ -223,7 +226,42 @@ if (scan) {
         .map((h) => `${time(h.at)} ${h.from}→${h.to}`)
         .join("；");
     const statuses = ["出席", "遲到", "請假", "缺席"];
+    // 只計已結束場次；遲到算出席，請假不計入分母
+    function termRows() {
+      const closed = board.sessions.filter((s) => s.ended);
+      return board.students.map((u) => {
+        const n = statuses.map(
+          (v) => closed.filter((s) => state(u, s).state === v).length,
+        );
+        const den = closed.length - n[2];
+        return [
+          u.no,
+          u.name,
+          ...n,
+          den ? (((n[0] + n[1]) * 100) / den).toFixed(2) + "%" : "無可計算場次",
+        ];
+      });
+    }
+    function renderTerm() {
+      const closed = board.sessions.filter((s) => s.ended).length;
+      $("term").disabled = !closed;
+      $("termNote").textContent = closed
+        ? `已結束 ${closed} 場。遲到算出席，請假不計入分母，進行中的場次不列入。`
+        : "尚無已結束的場次。按「結束點名」後，才會列入學期統計。";
+      const row = (r, tag) =>
+        "<tr>" + r.map((x) => `<${tag}>${esc(x)}</${tag}>`).join("") + "</tr>";
+      $("termTable").innerHTML = closed
+        ? "<table><thead>" +
+          row(["學號", "姓名", ...statuses, "出席率"], "th") +
+          "</thead><tbody>" +
+          termRows()
+            .map((r) => row(r, "td"))
+            .join("") +
+          "</tbody></table>"
+        : "";
+    }
     function render() {
+      renderTerm();
       session =
         board.sessions.find((s) => s.id === selected) || board.sessions[0];
       const counts = board.students.map((u) => state(u, session).state);
@@ -341,21 +379,7 @@ if (scan) {
       if (confirm("僅計已結束場次，遲到算出席，請假不計入分母。確認匯出？"))
         save("學期統計", [
           ["學號", "姓名", ...statuses, "出席率"],
-          ...board.students.map((u) => {
-            const closed = board.sessions.filter((s) => s.ended);
-            const n = statuses.map(
-              (v) => closed.filter((s) => state(u, s).state === v).length,
-            );
-            const den = closed.length - n[2];
-            return [
-              u.no,
-              u.name,
-              ...n,
-              den
-                ? (((n[0] + n[1]) * 100) / den).toFixed(2) + "%"
-                : "無可計算場次",
-            ];
-          }),
+          ...termRows(),
         ]);
     });
   }

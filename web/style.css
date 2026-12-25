@@ -207,3 +207,19 @@ button:disabled {
     padding: 15px 0;
   }
 }
+#termPanel {
+  margin-top: 20px;
+}
+#termTable {
+  overflow-x: auto;
+}
+#termTable table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+#termTable :is(th, td) {
+  padding: 10px;
+  text-align: left;
+  border-bottom: 1px solid #ffffff29;
+}
