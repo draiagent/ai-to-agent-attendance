@@ -25,6 +25,9 @@ with sync_playwright() as p:
  print('fullscreen OK')
  s=b.new_page(viewport={'width':390,'height':844},**geo)
  s.goto(url);s.wait_for_selector('#join')
+ assert '請本人在教室內簽到，不得代簽或轉傳動態碼。遲到以按下簽到的時間計算。系統會記錄學號、姓名、簽到時間、裝置記號與定位判斷結果，不保存您的原始座標。無法掃碼或不同意定位者，請洽老師人工點名。老師會隨機抽點確認。' in s.inner_text('article')
+ assert t.inner_text('#limits')=='本系統可降低代簽，但無法完全防止。有效期內轉傳截圖、更換瀏覽器或偽造定位，仍可能代簽成功。建議每堂隨機抽點 3～5 人，出缺席由老師最後確認。'
+ print('notice OK')
  # 等投影換碼後才送出，確認填寫不受 30 秒限制
  t.wait_for_function("u=>document.querySelector('#link').href!==u",arg=url,timeout=40000)
  if os.environ.get('SHOTS'):s.screenshot(path=os.environ['SHOTS']+'/s.png')
