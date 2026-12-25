@@ -15,6 +15,7 @@ window.onunhandledrejection = (e) => warn(e.reason);
 window.onhashchange = () => location.reload();
 const scan = location.hash.slice(6),
   cfg = await (await fetch("/api/config")).json();
+if(cfg.error){html('<article class="narrow"><small>STAGING / 僅供測試</small><h1>智慧點名</h1><p>測試站設定中，尚未開放簽到。請勿輸入真實學生資料。</p></article>');await new Promise(()=>{});}
 const sb = cfg.demo || scan ? null : createClient(cfg.url, cfg.key);
 $("mode").textContent =
   (cfg.demo ? "本機模擬" : "測試環境") + "　·　僅用虛構名冊";
