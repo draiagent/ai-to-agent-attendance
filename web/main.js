@@ -33,6 +33,7 @@ let key = sessionStorage.teacher,
   unsaved = null,
   verified = false,
   epoch = 0,
+  exporting = false,
   relock = () => {};
 const LOST =
   "無法向伺服器核對最新資料，已暫停修改、匯出與結束。連線恢復後會自動重新核對。";
@@ -183,7 +184,7 @@ if (scan) {
     const c = list.find((x) => x.id === location.search.slice(1)) || list[0];
     course = c.id;
     html(
-      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button>${cfg.demo ? '<a id="link" target="_blank" rel="noopener">簽到頁（本機測試）</a>' : ""}<button id="end">結束點名</button></div><p>無法掃碼或定位的學生，請老師確認本人在場後，於出席名單改為「出席」。</p></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="sync"></p></article></div><article id="termPanel"><b>學期統計</b><p id="termNote"></p><div id="termTable"></div></article>`,
+      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button>${cfg.demo ? '<a id="link" target="_blank" rel="noopener">簽到頁（本機測試）</a>' : ""}<button id="end">結束點名</button></div><p>無法掃碼或定位的學生，請老師確認本人在場後，於出席名單改為「出席」。</p></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="stale" role="alert"></p><p id="sync"></p></article></div><article id="termPanel"><b>學期統計</b><p id="termNote"></p><div id="termTable"></div></article>`,
     );
     $("courses").value = course;
     $("courses").onchange = (e) => (location.href = "/?" + e.target.value);
@@ -331,7 +332,7 @@ if (scan) {
       }
     }
     $("roster").onchange = async (e) => {
-      if (saving || !verified) return render();
+      if (saving || exporting || !verified) return render();
       const edit = { student: e.target.dataset.id, meeting: session.id };
       unsaved = null;
       warn("");
@@ -347,7 +348,7 @@ if (scan) {
     };
     // 只有已向伺服器核對的資料，才能修改、匯出、結束或刪除
     function lock() {
-      const off = saving || !verified;
+      const off = saving || exporting || !verified;
       for (const el of $("roster").querySelectorAll("select"))
         el.disabled = off;
       for (const id of ["meet", "start", "end", "remove"])
@@ -404,6 +405,7 @@ if (scan) {
           if (selected) $("meet").value = selected;
           render();
         }
+        checkStale();
         if ($("error").textContent.startsWith(LOST))
           warn(
             unsaved?.unknown
@@ -423,11 +425,66 @@ if (scan) {
         return false;
       }
     }
-    // 匯出前一律重新核對，並固定為老師按下時選的場次
-    async function confirmed() {
-      const id = session?.id;
-      if (!(await refresh(true))) throw Error(LOST);
-      return board.sessions.find((s) => s.id === id);
+    // 匯出期間鎖定所有寫入與匯出；讀取失敗不產生檔案
+    async function exportCsv(kind, label, header, rowsOf) {
+      if (exporting || saving || !verified) throw Error(LOST);
+      exporting = true;
+      lock();
+      $("sync").textContent = "匯出前核對中…";
+      try {
+        if (!(await refresh(true))) throw Error(LOST);
+        const rows = rowsOf();
+        if (!rows) throw Error("找不到此場次，請重新選擇");
+        const asOf = time(board.asOf);
+        save(label + "_" + asOf.replace(/[/:]/g, "").replace(/\s+/g, "_"), [
+          [...header, "資料截至"],
+          ...rows.map((r) => [...r, asOf]),
+        ]);
+        exported[kind] = { label, asOf, mark: digest(rows) };
+        remember();
+        checkStale();
+      } finally {
+        exporting = false;
+        lock();
+      }
+    }
+    // 只記內容摘要，不把名冊存進瀏覽器
+    function digest(rows) {
+      let h = 0x811c9dc5;
+      for (const ch of JSON.stringify(rows))
+        h = Math.imul(h ^ ch.codePointAt(0), 0x01000193) >>> 0;
+      return h;
+    }
+    const exportKey = "exported:" + course;
+    const exported = JSON.parse(sessionStorage[exportKey] || "{}");
+    const remember = () =>
+      (sessionStorage[exportKey] = JSON.stringify(exported));
+    function checkStale() {
+      const old = Object.entries(exported).filter(([kind, x]) => {
+        const rows = kind === "term" ? termRows() : csvRows(kind);
+        return !rows || digest(rows) !== x.mark;
+      });
+      $("stale").textContent = old.length
+        ? "資料已變動，您下載的報表已過期，請重新匯出：" +
+          old.map(([, x]) => `${x.label}（資料截至 ${x.asOf}）`).join("、")
+        : "";
+    }
+    function csvRows(id) {
+      const meeting = board.sessions.find((s) => s.id === id);
+      return (
+        meeting &&
+        board.students.map((u) => {
+          const r = state(u, meeting);
+          return [
+            u.no,
+            u.name,
+            r.state,
+            time(r.stamp),
+            r.manual ? "是" : "否",
+            log(r),
+          ];
+        })
+      );
     }
     setInterval(() => {
       $("clock").textContent = active
@@ -460,32 +517,23 @@ if (scan) {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
-    click("csv", async () => {
-      const meeting = await confirmed();
-      if (!meeting) throw Error("找不到此場次，請重新選擇");
-      save("單次點名", [
+    click("csv", () => {
+      const id = session.id;
+      return exportCsv(
+        id,
+        "單次點名",
         ["學號", "姓名", "狀態", "首次簽到時間", "人工調整", "修改紀錄"],
-        ...board.students.map((u) => {
-          const r = state(u, meeting);
-          return [
-            u.no,
-            u.name,
-            r.state,
-            time(r.stamp),
-            r.manual ? "是" : "否",
-            log(r),
-          ];
-        }),
-      ]);
+        () => csvRows(id),
+      );
     });
     click("term", async () => {
-      if (!confirm("僅計已結束場次，遲到算出席，請假不計入分母。確認匯出？"))
-        return;
-      await confirmed();
-      save("學期統計", [
-        ["學號", "姓名", ...statuses, "出席率"],
-        ...termRows(),
-      ]);
+      if (confirm("僅計已結束場次，遲到算出席，請假不計入分母。確認匯出？"))
+        await exportCsv(
+          "term",
+          "學期統計",
+          ["學號", "姓名", ...statuses, "出席率"],
+          termRows,
+        );
     });
   }
 }

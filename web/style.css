@@ -226,3 +226,9 @@ button:disabled {
 .unsaved {
   color: #ff9dc0;
 }
+#stale:not(:empty) {
+  background: #6b4a12;
+  color: #fff9ee;
+  padding: 12px;
+  border-radius: 12px;
+}

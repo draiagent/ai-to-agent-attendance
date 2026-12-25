@@ -147,6 +147,9 @@ test("isolated postgres + worker handler", async (t) => {
     }
     assert.equal((await join(329000 + 179999)).state, "出席");
   });
+  await t.test("報表資料時間取自讀取之前", async () => {
+    assert.equal((await call({ op: "board", course }, teacher, 300001)).asOf, 300001);
+  });
   await t.test("修改出席保留原狀態、時間與修改人", async () => {
     const u = (await board()).students.find((x) => x.no === "001").id;
     const edit = (state) => call({ op: "edit", course, meeting, student: u, state }, teacher);

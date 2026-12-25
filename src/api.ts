@@ -152,6 +152,8 @@ export async function api(
       lat: b.lat,
       lng: b.lng,
     });
+    // clock 取自讀取資料庫之前，此時間前已儲存的修改必定包含在內
+    if (op === "board") data.asOf = clock;
     if (op === "board" && data.sessions[0]?.ended === null) {
       const stem = data.sessions[0].id + "." + slot;
       const url = origin + "/#scan=" + stem + "." + (await sign(stem));
