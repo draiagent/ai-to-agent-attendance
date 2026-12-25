@@ -138,6 +138,13 @@ test("isolated postgres + worker handler", async (t) => {
     p[1] = String(+p[1] + 60000);
     assert.match((await join(331000, { ticket: p.join(".") })).error, /重新掃碼/);
     assert.match((await join(329000 + 180000)).error, /重新掃碼/);
+    // D02：附加段落、空段、改末碼都不接受
+    const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const twin = (v) => v.slice(0, -1) + A[A.indexOf(v.at(-1)) ^ 1];
+    for (const f of [(v) => v + ".extra", (v) => v + ".", (v) => "." + v, twin, (v) => [v], () => null]) {
+      assert.match((await scan(329000, { token: f(token) })).error, /失效/);
+      assert.match((await join(331000, { ticket: f(s.ticket) })).error, /重新掃碼/);
+    }
     assert.equal((await join(329000 + 179999)).state, "出席");
   });
   await t.test("修改出席保留原狀態、時間與修改人", async () => {

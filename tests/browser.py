@@ -11,8 +11,8 @@ with sync_playwright() as p:
  t.goto('http://127.0.0.1:4173')
  t.fill('#pass',os.environ['DEMO_PASSWORD']);t.click('#login')
  if t.locator('#create, #courses').first.get_attribute('id')=='courses':t.click('a[href="/?new"]')
- assert t.is_visible('#out')
- t.click('#create');assert t.is_disabled('#term') and '尚無已結束' in t.inner_text('#termNote')
+ t.wait_for_selector('#create');t.wait_for_selector('#out')
+ t.click('#create');t.get_by_text('尚無已結束的場次').wait_for();assert t.is_disabled('#term')
  t.uncheck('#mock');t.click('#start');t.wait_for_selector('svg')
  t.wait_for_function("document.querySelector('#clock').innerText.length>0")
  if int(t.inner_text('#clock').split()[0])<8:t.wait_for_function("parseInt(document.querySelector('#clock').innerText)>20")
@@ -31,6 +31,30 @@ with sync_playwright() as p:
  s.uncheck('#mock');s.fill('#no','001');s.fill('#name','模擬學生1');s.click('#join')
  s.get_by_text('出席',exact=True).wait_for(timeout=5000)
  t.wait_for_function("document.querySelectorAll('#stats b')[1].textContent==='1'")
+ # D01：修改失敗、回應遺失、完全斷線，畫面都不得顯示未確認的狀態
+ mode=['reject']
+ def api(r):
+  op=r.request.post_data_json['op']
+  if mode[0]=='offline' or (op=='edit' and mode[0]=='reject'):return r.fulfill(status=503,json={'error':'暫時失敗'})
+  if op=='edit' and mode[0]=='lost':r.fetch();return r.fulfill(status=503,json={'error':'回應遺失'})
+  if op=='edit' and mode[0]=='slow':
+   import time;time.sleep(1)
+  r.continue_()
+ t.route('**/api',api)
+ shown=lambda n:t.locator('.student select').nth(n).evaluate('e=>e.selectedOptions[0].text')
+ pick=lambda n,v:t.locator('.student select').nth(n).select_option(label=v)
+ def exported(n):
+  with t.expect_download() as out:t.click('#csv')
+  return list(csv.reader(open(out.value.path(),encoding='utf-8-sig')))[n+1][2]
+ pick(1,'請假');t.locator('.student .unsaved').wait_for()
+ assert shown(1)=='未到' and '修改未完成' in t.inner_text('#error')
+ if os.environ.get('SHOTS'):t.screenshot(path=os.environ['SHOTS']+'/e.png')
+ assert exported(1)=='未到'
+ mode[0]='offline';pick(1,'請假');t.get_by_text('無法連線核對').wait_for();assert shown(1)=='未到'
+ mode[0]='lost';t.wait_for_timeout(2500);pick(2,'請假');t.wait_for_function("document.querySelectorAll('.student select')[2].selectedOptions[0].text==='請假'&&!document.querySelectorAll('.student select')[2].disabled")
+ assert exported(2)=='請假'
+ mode[0]='slow';pick(2,'缺席');assert t.is_disabled('#csv') and t.is_disabled('#end');t.wait_for_selector('#csv:enabled');assert exported(2)=='缺席'
+ mode[0]='ok';print('edit failure OK')
  t.locator('.student select').nth(1).select_option(label='請假')
  t.wait_for_function("document.querySelectorAll('#stats b')[3].textContent==='1'")
  t.on('dialog',lambda d:d.accept('智慧點名示範課') if d.type=='prompt' else d.accept());t.click('#end')

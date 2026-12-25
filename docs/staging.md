@@ -12,7 +12,18 @@ node_modules/.bin/esbuild private/entry.ts --bundle --platform=browser --format=
 
 移轉學校前先更換 scripts/prepare-staging.py 內的 APP_ORIGIN。由管理者在 Worker 執行時變數與機密設定 SUPABASE_URL、SUPABASE_PUBLISHABLE_KEY、SUPABASE_SECRET_KEY、QR_SIGNING_SECRET。後兩項必須用加密機密，QR 簽章使用獨立隨機密鑰。缺任一值時僅顯示設定中。Supabase 測試教師須由管理者指定 app_metadata.role 為 attendance_teacher，不採用可由使用者修改的 user_metadata。設定後以兩位模擬教師重跑驗收。不得提交任何機密。
 
-## 由 516ff329 升級至 v0.1.1
+## 版本對照
+頁首顯示的版本號取自 package.json。每次送驗同步更新 package.json、CHANGELOG 與下表，SHA 以 Git 提交為準。
+
+|版本|提交|測試 Worker|
+|---|---|---|
+|v0.1.1|59b4474|a6cbdf27|
+|v0.1.3|bb64ce2|2e5d06a2|
+|v0.1.4|本檔所在提交|部署後登記|
+
+## 由 516ff329 升級至 v0.1.1 以上
+v0.1.1 之後各版只需更新 Worker，不需重跑 SQL。
+
 1. 記下目前 Worker 版本，匯出需保留的 CSV。
 2. 在 Supabase SQL Editor 執行 supabase/migrations/202612250002_delete_and_history.sql 一次。舊版 Worker 可在新資料表上繼續運作。
 3. 依上方指令產生 private/worker.js，部署至測試 Worker。更新時不要有進行中的點名。

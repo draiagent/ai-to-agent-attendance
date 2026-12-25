@@ -2,6 +2,7 @@ import "./style.css";
 import Papa from "papaparse";
 import { createClient } from "@supabase/supabase-js";
 import demo from "../templates/demo.csv?raw";
+import { version } from "../package.json";
 const $ = (s) => document.getElementById(s),
   html = (s) => ($("page").innerHTML = s);
 const esc = (v) =>
@@ -18,7 +19,7 @@ const scan = location.hash.slice(6),
 if(cfg.error){html('<article class="narrow"><small>STAGING / 僅供測試</small><h1>智慧點名</h1><p>測試站設定中，尚未開放簽到。請勿輸入真實學生資料。</p></article>');await new Promise(()=>{});}
 const sb = cfg.demo || scan ? null : createClient(cfg.url, cfg.key);
 $("mode").textContent =
-  (cfg.demo ? "本機模擬" : "測試環境") + "　·　僅用虛構名冊";
+  (cfg.demo ? "本機模擬" : "測試環境") + " v" + version + "　·　僅用虛構名冊";
 let key = sessionStorage.teacher,
   course,
   board,
@@ -27,7 +28,9 @@ let key = sessionStorage.teacher,
   slot,
   active,
   deadline = 0,
-  busy = false;
+  saving = false,
+  running = null,
+  unsaved = null;
 async function call(op, fields = {}) {
   const headers = { "Content-Type": "application/json" };
   if (!scan) {
@@ -249,7 +252,6 @@ if (scan) {
     }
     function renderTerm() {
       const closed = board.sessions.filter((s) => s.ended).length;
-      $("term").disabled = !closed;
       $("termNote").textContent = closed
         ? `已結束 ${closed} 場。遲到算出席，請假不計入分母，進行中的場次不列入。`
         : "尚無已結束的場次。按「結束點名」後，才會列入學期統計。";
@@ -283,26 +285,56 @@ if (scan) {
       $("roster").innerHTML = board.students
         .map((u) => {
           const r = state(u, session);
-          return `<div class="student row"><span>${esc(u.no)}　${esc(u.name)}<small>${r.manual ? "人工調整 " : ""}${time(r.stamp)}${r.history?.length ? "<br>修改：" + esc(log(r)) : ""}</small></span>${session ? '<select data-id="' + u.id + '">' + [...new Set([r.state, ...statuses])].map((x) => "<option" + (x === "未到" ? " disabled selected" : "") + ">" + x + "</option>").join("") + "</select>" : "待開場"}</div>`;
+          return `<div class="student row"><span>${esc(u.no)}　${esc(u.name)}<small>${r.manual ? "人工調整 " : ""}${time(r.stamp)}${r.history?.length ? "<br>修改：" + esc(log(r)) : ""}</small>${unsaved?.student === u.id && unsaved.meeting === session?.id ? '<small class="unsaved">上次修改未完成，請核對</small>' : ""}</span>${session ? '<select data-id="' + u.id + '">' + [...new Set([r.state, ...statuses])].map((x) => "<option" + (x === "未到" ? " disabled selected" : "") + ">" + x + "</option>").join("") + "</select>" : "待開場"}</div>`;
         })
         .join("");
-      $("csv").disabled = !session;
+      lock();
     }
     $("roster").onchange = async (e) => {
+      if (saving) return;
+      const meeting = session.id,
+        student = e.target.dataset.id;
+      saving = true;
+      unsaved = null;
+      warn("");
+      lock();
+      $("sync").textContent = "修改儲存中…";
       try {
-        await call("edit", {
-          student: e.target.dataset.id,
-          meeting: session.id,
-          state: e.target.value,
-        });
-      } finally {
-        e.target.blur();
-        await refresh();
+        await call("edit", { student, meeting, state: e.target.value });
+      } catch (err) {
+        unsaved = { student, meeting };
+        warn("修改未完成，請依名單目前狀態核對後再試：" + (err?.message || ""));
+      }
+      saving = false;
+      // 不論成敗都向伺服器重新核對，畫面只顯示已確認的狀態
+      if (!(await refresh(true))) {
+        unsaved = { student, meeting };
+        render();
+        warn("無法連線核對，修改可能未儲存。請確認網路後重新整理頁面。");
       }
     };
-    async function refresh() {
-      if (busy) return;
-      busy = true;
+    // 儲存期間不可再改、匯出或結束，避免使用未確認的狀態
+    function lock() {
+      for (const el of $("roster").querySelectorAll("select"))
+        el.disabled = saving;
+      for (const id of ["meet", "end", "remove"]) $(id).disabled = saving;
+      $("csv").disabled = saving || !session;
+      $("term").disabled = saving || !board.sessions.some((s) => s.ended);
+    }
+    async function refresh(force) {
+      while (running) {
+        if (!force) return;
+        await running;
+      }
+      if (saving) return;
+      running = sync(force);
+      try {
+        return await running;
+      } finally {
+        running = null;
+      }
+    }
+    async function sync(force) {
       try {
         const b = await call("board", { slot, active });
         const changed =
@@ -317,7 +349,7 @@ if (scan) {
         $("modeLabel").textContent = active ? "掃碼簽到" : "點名設定";
         if (b.qr || !active) $("qr").innerHTML = b.qr || "";
         if (active && $("link")) $("link").href = b.url;
-        if (changed) {
+        if ((changed || force) && !saving) {
           $("meet").innerHTML = b.sessions
             .map(
               (s) =>
@@ -332,12 +364,12 @@ if (scan) {
           if (selected) $("meet").value = selected;
           render();
         }
-        $("sync").textContent = "最後同步 " + time(Date.now());
+        if (!saving) $("sync").textContent = "最後同步 " + time(Date.now());
+        return true;
       } catch (e) {
         warn(e);
         $("sync").textContent = "同步失敗，資料可能過期";
-      } finally {
-        busy = false;
+        return false;
       }
     }
     setInterval(() => {

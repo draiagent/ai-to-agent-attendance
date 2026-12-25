@@ -28,7 +28,8 @@ async function signer(secret: string) {
         .replaceAll("/", "_")
         .replaceAll("=", ""),
     verify: async (s: string, mac = "") =>
-      /^[A-Za-z0-9_-]{43}$/.test(mac) &&
+      // 末碼只收標準編碼，避免不同字串解出同一簽章
+      /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(mac) &&
       crypto.subtle.verify(
         "HMAC",
         key,
@@ -40,6 +41,11 @@ async function signer(secret: string) {
       ),
   };
 }
+// 動態碼與填寫憑證都必須剛好三段，多一段或少一段都視為無效
+const parts = (v: unknown) => {
+  const p = typeof v === "string" ? v.split(".") : [];
+  return p.length === 3 && p.every(Boolean) ? p : ["", "", ""];
+};
 const SLOT = 30000, // QR 換碼週期
   GRACE = 5000, // 換碼後容許的網頁載入時間
   FILL = 180000; // 掃碼通過後的填寫時間
@@ -71,7 +77,7 @@ export async function api(
     }
     // 掃碼當下驗證動態碼，換成綁定此裝置的限時填寫憑證
     if (op === "scan") {
-      const [id, n, mac] = String(b.token).split(".");
+      const [id, n, mac] = parts(b.token);
       const fresh =
         n === String(slot) ||
         (n === String(slot - 1) && clock % SLOT < GRACE);
@@ -82,7 +88,7 @@ export async function api(
       return reply({ ticket: `${id}.${until}.${mark}`, remaining: FILL });
     }
     if (op === "join") {
-      const [id, until, mac] = String(b.ticket).split(".");
+      const [id, until, mac] = parts(b.ticket);
       if (
         !(Number(until) > clock) ||
         !(await verify(`ticket.${id}.${until}.${b.device}`, mac))
