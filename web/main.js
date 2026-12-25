@@ -171,7 +171,7 @@ if (scan) {
     const c = list.find((x) => x.id === location.search.slice(1)) || list[0];
     course = c.id;
     html(
-      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button><a id="link" target="_blank" rel="noopener">簽到頁</a><button id="end">結束點名</button></div></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="sync"></p></article></div><article id="termPanel"><b>學期統計</b><p id="termNote"></p><div id="termTable"></div></article>`,
+      `<div class="row"><div><small>CLASSROOM / 教師後台</small><h1>${esc(c.title)}</h1></div><div class="row"><select id="courses">${list.map((x) => '<option value="' + x.id + '">' + esc(x.title) + "</option>").join("")}</select><a href="/?new">＋ 新課程</a><button id="out">登出</button></div></div><div class="columns"><article id="project"><div class="row"><b id="modeLabel">點名設定</b><span id="clock"></span></div><div id="qr"></div><p>遲到門檻 ${c.minutes} 分鐘　 ·　半徑 ${c.radius} 公尺</p><div id="setup" hidden><p>以目前位置作為教室中心。測試時可手動指定座標。</p>${cfg.demo ? '<label><input style="display:inline;width:auto" type="checkbox" id="mock" checked> 使用示範教室座標</label>' : ""}<div class="row"><label>緯度<input id="lat"></label><label>經度<input id="lng"></label></div><button class="primary" id="start">開啟點名</button></div><div id="live" hidden><div class="row"><button id="full">放大投影</button>${cfg.demo ? '<a id="link" target="_blank" rel="noopener">簽到頁（本機測試）</a>' : ""}<button id="end">結束點名</button></div><p>無法掃碼或定位的學生，請老師確認本人在場後，於出席名單改為「出席」。</p></div></article><article><div class="row"><b>出席名單</b><select id="meet"></select></div><div id="stats" class="stats"></div><div id="roster"></div><div class="row"><button id="csv">場次 CSV</button><button id="term">學期 CSV</button><button id="remove">刪除課程</button></div><p id="sync"></p></article></div><article id="termPanel"><b>學期統計</b><p id="termNote"></p><div id="termTable"></div></article>`,
     );
     $("courses").value = course;
     $("courses").onchange = (e) => (location.href = "/?" + e.target.value);
@@ -206,6 +206,11 @@ if (scan) {
         ? document.exitFullscreen()
         : $("project").requestFullscreen(),
     );
+    // 按 Esc 離開全螢幕也會同步按鈕文字
+    document.onfullscreenchange = () =>
+      ($("full").textContent = document.fullscreenElement
+        ? "縮小投影"
+        : "放大投影");
     $("meet").onchange = (e) => {
       selected = e.target.value;
       render();
@@ -311,7 +316,7 @@ if (scan) {
         $("setup").hidden = !!active;
         $("modeLabel").textContent = active ? "掃碼簽到" : "點名設定";
         if (b.qr || !active) $("qr").innerHTML = b.qr || "";
-        if (active) $("link").href = b.url;
+        if (active && $("link")) $("link").href = b.url;
         if (changed) {
           $("meet").innerHTML = b.sessions
             .map(

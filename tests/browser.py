@@ -19,6 +19,10 @@ with sync_playwright() as p:
  url=subprocess.check_output(["node","tests/decode.js"],input=t.locator("#qr").screenshot()).decode().strip()
  assert url and url==t.get_attribute('#link','href'),url
  print('QR decode OK')
+ t.click('#full');t.wait_for_function("document.fullscreenElement && document.querySelector('#full').textContent==='縮小投影'")
+ if os.environ.get('SHOTS'):t.screenshot(path=os.environ['SHOTS']+'/f.png')
+ t.click('#full');t.wait_for_function("!document.fullscreenElement && document.querySelector('#full').textContent==='放大投影'")
+ print('fullscreen OK')
  s=b.new_page(viewport={'width':390,'height':844},**geo)
  s.goto(url);s.wait_for_selector('#join')
  # 等投影換碼後才送出，確認填寫不受 30 秒限制
