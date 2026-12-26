@@ -3,6 +3,8 @@
 
 AI Coach 益力康陳董 x CGM Coach 血糖教練 | 2026 AI to Agent | 2027 AI to AGI Agent
 
+**[開啟智慧點名系統測試站](https://attendance-staging.dr-aiagent.workers.dev)**（隔離測試站，僅限模擬名冊；教師需登入）
+
 ## VAC-01｜智慧點名自動化任務
 
 將第 02 張 VAC-01 圖卡交給建置 Agent，依 [AGENTS.md](AGENTS.md) 從五人模擬名冊開始。點圖可開啟原圖。
