@@ -1,4 +1,4 @@
-# 智慧點名系統 Agent · v0.1.7
+# 智慧點名系統 Agent · v0.1.8
 益力康生技永續智能研究院
 
 AI Coach 益力康陳董 x CGM Coach 血糖教練 | 2026 AI to Agent | 2027 AI to AGI Agent
