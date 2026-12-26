@@ -22,8 +22,8 @@ node_modules/.bin/esbuild private/entry.ts --bundle --platform=browser --format=
 |v0.1.4|64525f0|未部署|
 |v0.1.5|94df715|未部署|
 |v0.1.6|cf580ef|af2df7ed|
-|v0.1.7|c8b8dc8|部署後登記|
-|v0.1.8|本檔所在提交|未部署|
+|v0.1.7|c8b8dc8|f25c7fe1|
+|v0.1.8|47c838a|17470af7|
 
 ## 由 516ff329 升級至 v0.1.1 以上
 v0.1.1 之後各版只需更新 Worker，不需重跑 SQL。
