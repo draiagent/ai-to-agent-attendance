@@ -3,6 +3,12 @@
 
 AI Coach 益力康陳董 x CGM Coach 血糖教練 | 2026 AI to Agent | 2027 AI to AGI Agent
 
+## VAC-01｜智慧點名自動化任務
+
+將這張圖卡交給建置 Agent，依 [AGENTS.md](AGENTS.md) 從五人模擬名冊開始。點圖可開啟原圖。
+
+[![VAC-01 智慧點名自動化任務圖卡](cards/02-VAC-01-智慧點名自動化任務.png)](cards/02-VAC-01-智慧點名自動化任務.png)
+
 第 06 步第二階段已完成本機 MVP。詳見 [操作與驗證](docs/mvp.md)。使用 Node.js 24，執行 `npm ci` 再執行 `npm run dev`。雲端與課堂驗收待完成。既有 Muse 系統維持原狀。
 
 ## 啟動方式
